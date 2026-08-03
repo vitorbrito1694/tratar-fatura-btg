@@ -12,3 +12,7 @@ wheels/
 # Pastas do projeto
 data/
 output/
+
+# Configurações (ignora tudo na pasta config, exceto config-example.csv)
+config/*
+!config/config-example.csv

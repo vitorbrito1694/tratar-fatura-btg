@@ -7,6 +7,77 @@ from crypto_utils import obter_stream_ou_caminho
 warnings.filterwarnings('ignore', category=UserWarning, module='openpyxl')
 
 
+def carregar_configuracao():
+    """
+    Carrega o arquivo config.csv (procurando em 'config/config.csv' ou 'config.csv').
+    Retorna o DataFrame de configuração com nomes de colunas normalizados ou None.
+    """
+    caminhos_possiveis = [
+        os.path.join('config', 'config.csv'),
+        'config.csv'
+    ]
+    
+    for caminho in caminhos_possiveis:
+        if os.path.exists(caminho):
+            for enc in ['utf-8-sig', 'latin1', 'utf-8', 'cp1252']:
+                try:
+                    df_cfg = pd.read_csv(caminho, sep=';', encoding=enc)
+                    df_cfg.columns = [str(c).strip().lower() for c in df_cfg.columns]
+                    if 'descricao' in df_cfg.columns:
+                        return df_cfg
+                except Exception:
+                    continue
+    return None
+
+
+def aplicar_depara_config(df_out):
+    """
+    Aplica as regras de substituição de descrição e preenchimento de colunas
+    com base no mapeamento do arquivo config.csv.
+    """
+    df_cfg = carregar_configuracao()
+    if df_cfg is None or df_cfg.empty:
+        return df_out
+
+    # Garante que as colunas esperadas do config existam
+    colunas_mapa = ['nova_descricao', 'tipo', 'classe', 'frequencia', 'etiqueta']
+    for col in colunas_mapa:
+        if col not in df_cfg.columns:
+            df_cfg[col] = ""
+
+    df_cfg = df_cfg.fillna("")
+
+    for _, cfg_row in df_cfg.iterrows():
+        padrao = str(cfg_row['descricao']).strip()
+        if not padrao:
+            continue
+
+        # Localiza linhas onde a descrição contém o padrão (case insensitive)
+        mask = df_out['Descrição'].astype(str).str.contains(padrao, case=False, regex=False, na=False)
+
+        if not mask.any():
+            continue
+
+        # Substitui a descrição por nova_descricao se fornecida
+        nova_desc = str(cfg_row['nova_descricao']).strip()
+        if nova_desc:
+            df_out.loc[mask, 'Descrição'] = nova_desc
+
+        # Preenche as colunas de categorização se fornecidas no config
+        mapeamento_colunas = [
+            ('tipo', 'Tipo'),
+            ('classe', 'Classe'),
+            ('frequencia', 'Frequencia'),
+            ('etiqueta', 'Etiqueta')
+        ]
+        for col_orig, col_dest in mapeamento_colunas:
+            val_cfg = str(cfg_row[col_orig]).strip()
+            if val_cfg:
+                df_out.loc[mask, col_dest] = val_cfg
+
+    return df_out
+
+
 def processar_fatura(caminho_arquivo_entrada, caminho_arquivo_saida, root_parent=None):
     """
     Lê um arquivo de fatura (CSV ou Excel), aplica um tratamento completo e salva como CSV/TSV.
@@ -74,12 +145,17 @@ def processar_fatura(caminho_arquivo_entrada, caminho_arquivo_saida, root_parent
     # 7. Filtra apenas registros criados nesta fatura (parcela_atual == 1 ou compra à vista)
     df = df[df['parcela_atual'].isnull() | (df['parcela_atual'] == 1)]
 
-    # 8. Formata a coluna de valor para número decimal
+    # 8. Formata a coluna de valor para número decimal e calcula o preço total para compras parceladas
     if df['Valor'].dtype == 'object':
         df['Valor'] = df['Valor'].str.replace(r'[^\d,]', '', regex=True).str.replace(',', '.', regex=False)
     
     df['Valor'] = pd.to_numeric(df['Valor'], errors='coerce')
     df.dropna(subset=['Valor'], inplace=True)  # Remove linhas onde o valor não pôde ser convertido
+
+    def calcular_valor_total(row):
+        if pd.notnull(row['total_parcelas']) and row['total_parcelas'] > 1:
+            return round(row['Valor'] * row['total_parcelas'], 2)
+        return row['Valor']
 
     # 9. Monta a estrutura final das colunas para automação e Google Sheets:
     # Descrição, Tipo, Valor, Forma, Parcelas, Status, Data, Classe, Frequencia, Etiqueta
@@ -91,7 +167,7 @@ def processar_fatura(caminho_arquivo_entrada, caminho_arquivo_saida, root_parent
     df_out = pd.DataFrame({
         'Descrição': df['Descricao'],
         'Tipo': "",
-        'Valor': df['Valor'],
+        'Valor': df.apply(calcular_valor_total, axis=1),
         'Forma': "BTG",
         'Parcelas': df.apply(obter_total_parcelas, axis=1),
         'Status': "Pendente",
@@ -100,6 +176,9 @@ def processar_fatura(caminho_arquivo_entrada, caminho_arquivo_saida, root_parent
         'Frequencia': "",
         'Etiqueta': ""
     })
+
+    # 10. Aplica as regras de De/Para e categorização do config.csv
+    df_out = aplicar_depara_config(df_out)
 
     # Salva o arquivo de saída em formato TSV com vírgula decimal
     os.makedirs(os.path.dirname(caminho_arquivo_saida), exist_ok=True)
