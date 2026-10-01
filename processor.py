@@ -7,27 +7,148 @@ from crypto_utils import obter_stream_ou_caminho
 warnings.filterwarnings('ignore', category=UserWarning, module='openpyxl')
 
 
+import sys
+
+
+def obter_diretorios_base():
+    """
+    Retorna os diretórios base onde a aplicação pode buscar recursos
+    (config, data, output), priorizando o ambiente do executável e a raiz do projeto.
+    """
+    dirs = []
+    
+    # 1. Se estiver rodando como executável PyInstaller (frozen)
+    if getattr(sys, 'frozen', False):
+        exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+        if exe_dir not in dirs:
+            dirs.append(exe_dir)
+        
+        # Diretório pai do executável (caso o executável esteja na pasta 'dist')
+        parent_exe_dir = os.path.dirname(exe_dir)
+        if parent_exe_dir and parent_exe_dir not in dirs:
+            dirs.append(parent_exe_dir)
+
+    # 2. Diretório do script Python (__file__)
+    try:
+        script_dir = os.path.dirname(os.path.abspath(__file__))
+        if script_dir not in dirs:
+            dirs.append(script_dir)
+        parent_script_dir = os.path.dirname(script_dir)
+        if parent_script_dir and parent_script_dir not in dirs:
+            dirs.append(parent_script_dir)
+    except NameError:
+        pass
+
+    # 3. Diretório de trabalho atual (CWD)
+    cwd = os.path.abspath(os.getcwd())
+    if cwd not in dirs:
+        dirs.append(cwd)
+        
+    return dirs
+
+
+def obter_caminho_config():
+    """
+    Localiza o arquivo config.csv procurando nos diretórios base.
+    Primeiro busca arquivos externos nos diretórios base (permitindo customização).
+    Se não encontrar, busca dentro do pacote empacotado pelo PyInstaller (_MEIPASS).
+    Retorna o caminho absoluto do arquivo ou None.
+    """
+    for base_dir in obter_diretorios_base():
+        # Ignora _MEIPASS no primeiro passo para dar prioridade ao arquivo externo
+        if getattr(sys, '_MEIPASS', None) and base_dir == sys._MEIPASS:
+            continue
+        candidatos = [
+            os.path.join(base_dir, 'config', 'config.csv'),
+            os.path.join(base_dir, 'config.csv')
+        ]
+        for c in candidatos:
+            if os.path.isfile(c):
+                return os.path.abspath(c)
+
+    # Se não encontrou externamente, verifica se existe empacotado no _MEIPASS
+    meipass = getattr(sys, '_MEIPASS', None)
+    if meipass:
+        candidatos = [
+            os.path.join(meipass, 'config', 'config.csv'),
+            os.path.join(meipass, 'config.csv')
+        ]
+        for c in candidatos:
+            if os.path.isfile(c):
+                return os.path.abspath(c)
+
+    return None
+
+
+def obter_diretorio_dados():
+    """
+    Localiza a pasta 'data' nos diretórios base conhecidos.
+    """
+    for base_dir in obter_diretorios_base():
+        if getattr(sys, '_MEIPASS', None) and base_dir == sys._MEIPASS:
+            continue
+        pasta = os.path.join(base_dir, 'data')
+        if os.path.isdir(pasta):
+            return os.path.abspath(pasta)
+    return None
+
+
+def obter_diretorio_saida():
+    """
+    Localiza ou cria a pasta 'output'.
+    Prioriza uma pasta 'output' já existente na raiz do projeto ou no diretório base.
+    """
+    for base_dir in obter_diretorios_base():
+        if getattr(sys, '_MEIPASS', None) and base_dir == sys._MEIPASS:
+            continue
+        pasta = os.path.join(base_dir, 'output')
+        if os.path.isdir(pasta):
+            return os.path.abspath(pasta)
+
+    for base_dir in obter_diretorios_base():
+        if getattr(sys, '_MEIPASS', None) and base_dir == sys._MEIPASS:
+            continue
+        # Se estiver dentro de dist ou bin, prefere a pasta pai (raiz do projeto)
+        if os.path.basename(base_dir).lower() in ['dist', 'bin']:
+            base_dir = os.path.dirname(base_dir)
+        pasta = os.path.join(base_dir, 'output')
+        os.makedirs(pasta, exist_ok=True)
+        return os.path.abspath(pasta)
+
+    pasta = os.path.abspath('output')
+    os.makedirs(pasta, exist_ok=True)
+    return pasta
+
+
 def carregar_configuracao():
     """
-    Carrega o arquivo config.csv (procurando em 'config/config.csv' ou 'config.csv').
+    Carrega o arquivo config.csv procurando nos diretórios base da aplicação.
     Retorna o DataFrame de configuração com nomes de colunas normalizados ou None.
     """
-    caminhos_possiveis = [
-        os.path.join('config', 'config.csv'),
-        'config.csv'
-    ]
-    
-    for caminho in caminhos_possiveis:
-        if os.path.exists(caminho):
-            for enc in ['utf-8-sig', 'latin1', 'utf-8', 'cp1252']:
-                try:
-                    df_cfg = pd.read_csv(caminho, sep=';', encoding=enc)
-                    df_cfg.columns = [str(c).strip().lower() for c in df_cfg.columns]
-                    if 'descricao' in df_cfg.columns:
-                        return df_cfg
-                except Exception:
-                    continue
+    caminho = obter_caminho_config()
+    if not caminho:
+        return None
+        
+    for enc in ['utf-8-sig', 'latin1', 'utf-8', 'cp1252']:
+        try:
+            df_cfg = pd.read_csv(caminho, sep=';', encoding=enc)
+            df_cfg.columns = [str(c).strip().lower() for c in df_cfg.columns]
+            if 'descricao' in df_cfg.columns:
+                return df_cfg
+        except Exception:
+            continue
     return None
+
+
+def obter_info_configuracao():
+    """
+    Retorna uma tupla (caminho_arquivo, total_regras) para exibição na UI ou logs.
+    """
+    caminho = obter_caminho_config()
+    df_cfg = carregar_configuracao()
+    total = len(df_cfg) if df_cfg is not None else 0
+    return caminho, total
+
 
 
 def aplicar_depara_config(df_out):
@@ -78,18 +199,25 @@ def aplicar_depara_config(df_out):
     return df_out
 
 
-def processar_fatura(caminho_arquivo_entrada, caminho_arquivo_saida, root_parent=None):
+def processar_fatura(caminho_arquivo_entrada, caminho_arquivo_saida=None, root_parent=None):
     """
     Lê um arquivo de fatura (CSV ou Excel), aplica um tratamento completo e salva como CSV/TSV.
 
     Args:
         caminho_arquivo_entrada (str): Caminho completo para o arquivo a ser processado.
-        caminho_arquivo_saida (str): Caminho completo onde o arquivo tratado será salvo.
+        caminho_arquivo_saida (str, opcional): Caminho completo onde o arquivo tratado será salvo.
+                                              Se None, usa a pasta 'output' resolvida automaticamente.
         root_parent: Janela pai para diálogos modais do Tkinter.
 
     Returns:
         tuple: (df_out, num_registros) ou (None, 0) em caso de erro/cancelamento.
     """
+    if not caminho_arquivo_saida:
+        nome_arquivo = os.path.basename(caminho_arquivo_entrada)
+        nome_base, _ = os.path.splitext(nome_arquivo)
+        pasta_saida = obter_diretorio_saida()
+        caminho_arquivo_saida = os.path.join(pasta_saida, f"{nome_base}_tratado.csv")
+
     fonte = obter_stream_ou_caminho(caminho_arquivo_entrada, root_parent=root_parent)
     if fonte is None:
         return None, 0

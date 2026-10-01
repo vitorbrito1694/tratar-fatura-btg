@@ -1,7 +1,12 @@
 import os
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
-from processor import processar_fatura
+from processor import (
+    processar_fatura,
+    obter_diretorio_dados,
+    obter_diretorio_saida,
+    obter_info_configuracao
+)
 
 
 class AppFaturaBTG(tk.Tk):
@@ -11,7 +16,7 @@ class AppFaturaBTG(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("Extrator de Faturas BTG")
-        self.geometry("560x370")
+        self.geometry("560x395")
         self.resizable(False, False)
 
         # Configura tema e estilo
@@ -44,7 +49,24 @@ class AppFaturaBTG(tk.Tk):
             text="Selecione o arquivo da fatura para extrair as despesas formatadas.",
             font=("Segoe UI", 9)
         )
-        lbl_subtitulo.pack(anchor="w", pady=(0, 20))
+        lbl_subtitulo.pack(anchor="w", pady=(0, 8))
+
+        # Status do arquivo de configuração (De/Para)
+        caminho_cfg, total_cfg = obter_info_configuracao()
+        if caminho_cfg and total_cfg > 0:
+            msg_cfg = f"⚙ Mapeamento: {total_cfg} regras ativas ({os.path.basename(caminho_cfg)})"
+            cor_cfg = "#2e7d32"
+        else:
+            msg_cfg = "⚠ Aviso: config/config.csv não encontrado (categorização desativada)"
+            cor_cfg = "#c62828"
+
+        self.lbl_cfg = ttk.Label(
+            main_frame,
+            text=msg_cfg,
+            font=("Segoe UI", 8),
+            foreground=cor_cfg
+        )
+        self.lbl_cfg.pack(anchor="w", pady=(0, 15))
 
         # Seção Seleção de Arquivo
         lbl_arquivo = ttk.Label(main_frame, text="Arquivo de Fatura:", font=("Segoe UI", 9, "bold"))
@@ -90,8 +112,8 @@ class AppFaturaBTG(tk.Tk):
 
     def _buscar_arquivo_padrao(self):
         """Preenche o campo se houver arquivo na pasta 'data'."""
-        pasta_dados = 'data'
-        if os.path.exists(pasta_dados):
+        pasta_dados = obter_diretorio_dados()
+        if pasta_dados and os.path.exists(pasta_dados):
             arquivos = [os.path.join(pasta_dados, f) for f in os.listdir(pasta_dados) if f.endswith(('.xlsx', '.csv'))]
             if arquivos:
                 self.ent_caminho.insert(0, os.path.abspath(arquivos[0]))
@@ -119,7 +141,8 @@ class AppFaturaBTG(tk.Tk):
 
         nome_arquivo = os.path.basename(caminho_entrada)
         nome_base, _ = os.path.splitext(nome_arquivo)
-        caminho_saida = os.path.join('output', f"{nome_base}_tratado.csv")
+        pasta_saida = obter_diretorio_saida()
+        caminho_saida = os.path.join(pasta_saida, f"{nome_base}_tratado.csv")
 
         try:
             df_out, total = processar_fatura(caminho_entrada, caminho_saida, root_parent=self)
@@ -127,15 +150,36 @@ class AppFaturaBTG(tk.Tk):
                 self.lbl_status.config(text="Processamento cancelado.", foreground="#cc0000")
                 return
 
+            # Atualiza o status do config
+            caminho_cfg, total_cfg = obter_info_configuracao()
+            if caminho_cfg and total_cfg > 0:
+                self.lbl_cfg.config(
+                    text=f"⚙ Mapeamento: {total_cfg} regras ativas ({os.path.basename(caminho_cfg)})",
+                    foreground="#2e7d32"
+                )
+            else:
+                self.lbl_cfg.config(
+                    text="⚠ Aviso: config/config.csv não encontrado (categorização desativada)",
+                    foreground="#c62828"
+                )
+
             # Gera string TSV para cópia no clipboard (sem cabeçalho, com quebra de linha \n normalizada)
             self.conteudo_tsv_copia = df_out.to_csv(index=False, header=False, sep='\t', decimal=',', lineterminator='\n')
             
+            detalhe_cfg = f" ({total_cfg} categorias aplicadas)" if total_cfg > 0 else ""
+            pasta_saida_nome = os.path.basename(pasta_saida)
             self.lbl_status.config(
-                text=f"✔ Sucesso! {total} despesas extraídas e salvas em 'output/'.", 
+                text=f"✔ Sucesso! {total} despesas extraídas{detalhe_cfg} e salvas em '{pasta_saida_nome}/'.", 
                 foreground="#008800"
             )
             self.btn_copiar.config(state=tk.NORMAL)
-            messagebox.showinfo("Sucesso", f"Processamento concluído com sucesso!\n\n{total} novas despesas foram extraídas.")
+            
+            msg_sucesso = f"Processamento concluído com sucesso!\n\n{total} novas despesas foram extraídas e salvas em:\n{caminho_saida}"
+            if total_cfg > 0:
+                msg_sucesso += f"\n\nRegras de categorização do config.csv aplicadas ({total_cfg} regras)."
+            else:
+                msg_sucesso += "\n\nAtenção: O arquivo config.csv não foi localizado. As despesas foram extraídas sem categorização automática."
+            messagebox.showinfo("Sucesso", msg_sucesso)
 
         except Exception as e:
             self.lbl_status.config(text="Erro ao processar arquivo.", foreground="#cc0000")
