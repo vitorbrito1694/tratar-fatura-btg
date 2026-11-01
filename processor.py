@@ -199,6 +199,26 @@ def aplicar_depara_config(df_out):
     return df_out
 
 
+def isolar_tabela_compras(raw):
+    """
+    Localiza o cabeçalho da tabela de compras (linha com 'Data' e 'Tipo de compra') e
+    retorna apenas as linhas abaixo dele, usando essa linha como nomes das colunas.
+    A posição varia conforme as seções da fatura (ex.: créditos recebidos). Se o
+    cabeçalho não for encontrado, assume a linha 26 como nas faturas anteriores.
+    """
+    idx_cab = 25
+    for i in range(len(raw)):
+        celulas = [str(v).strip().lower() for v in raw.iloc[i] if pd.notnull(v)]
+        if 'data' in celulas and any(c.startswith('tipo de compra') for c in celulas):
+            idx_cab = i
+            break
+
+    nomes = [f'Unnamed: {n}' if pd.isnull(v) else str(v) for n, v in enumerate(raw.iloc[idx_cab])]
+    df = raw.iloc[idx_cab + 1:].copy()
+    df.columns = nomes
+    return df
+
+
 def processar_fatura(caminho_arquivo_entrada, caminho_arquivo_saida=None, root_parent=None):
     """
     Lê um arquivo de fatura (CSV ou Excel), aplica um tratamento completo e salva como CSV/TSV.
@@ -223,14 +243,16 @@ def processar_fatura(caminho_arquivo_entrada, caminho_arquivo_saida=None, root_p
         return None, 0
 
     try:
-        # Tenta ler o arquivo como Excel (linha 26 vira o cabeçalho)
-        df = pd.read_excel(fonte, skiprows=25)
+        # Tenta ler o arquivo como Excel, sem cabeçalho (a posição da tabela varia entre faturas)
+        df = pd.read_excel(fonte, header=None)
     except Exception as e_excel:
         # Se falhar, tenta ler como CSV
         try:
-            df = pd.read_csv(caminho_arquivo_entrada, skiprows=25)
+            df = pd.read_csv(caminho_arquivo_entrada, header=None)
         except Exception as e_csv:
             raise RuntimeError(f"Erro ao ler o arquivo {os.path.basename(caminho_arquivo_entrada)}: {e_excel} | {e_csv}")
+
+    df = isolar_tabela_compras(df)
 
     # 1. Limpa colunas e linhas completamente vazias
     df.dropna(axis=1, how='all', inplace=True)
@@ -274,9 +296,11 @@ def processar_fatura(caminho_arquivo_entrada, caminho_arquivo_saida=None, root_p
     df = df[df['parcela_atual'].isnull() | (df['parcela_atual'] == 1)]
 
     # 8. Formata a coluna de valor para número decimal e calcula o preço total para compras parceladas
-    if df['Valor'].dtype == 'object':
-        df['Valor'] = df['Valor'].str.replace(r'[^\d,]', '', regex=True).str.replace(',', '.', regex=False)
-    
+    # Converte apenas textos; valores já numéricos são preservados
+    df['Valor'] = df['Valor'].apply(
+        lambda v: re.sub(r'[^\d,]', '', v).replace(',', '.') if isinstance(v, str) else v
+    )
+
     df['Valor'] = pd.to_numeric(df['Valor'], errors='coerce')
     df.dropna(subset=['Valor'], inplace=True)  # Remove linhas onde o valor não pôde ser convertido
 
